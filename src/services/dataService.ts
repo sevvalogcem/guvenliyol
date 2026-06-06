@@ -2,7 +2,23 @@ import Papa from "papaparse";
 import { LocationData } from "../types";
 
 const CSV_URL =
-  "https://docs.google.com/spreadsheets/d/e/2PACX-1vQVrXZbadE7MC5JdUIcihcP-oI7Ja24DGJ2deeBCf140RBE_y-H2YdEm7kyEVCmhtfta02Hqsz-yvZ1/pub?output=csv";
+  "https://docs.google.com/spreadsheets/d/e/2PACX-1vRVVmLbJ4PZ13LLt8QCoi1Ioy4SF2WWvpmz6XgDN4CdKJalNYQ8GhBB7iCcUbZ8dp84MEAhJFbH4b77/pub?output=csv";
+
+// Sütun adları: Mekan Adı, MekanTürü, Adres, İlçe Adı, Enlem, Boylam, gorsel_url
+
+/**
+ * PHOTO_OVERRIDES
+ * Google Sheets'te web sayfası URL'si olan (doğrudan görsel olmayan) veya
+ * referrer kısıtlaması nedeniyle yüklenemeyen lokasyonlar için
+ * doğrudan render edilebilir görsel URL'leri.
+ *
+ * Sorun türleri:
+ * A) Web sayfası URL'si: medicana.com.tr, yelp.com, yandex.com.tr, intclinics.com gibi
+ *    HTML sayfaları → <img src="..."> olarak render edilemez.
+ * B) Süresi dolmuş / referrer kısıtlı lh3.googleusercontent.com Google Haritalar tokenleri
+ *    → tarayıcıda "no-referrer" ile de yüklenemiyor.
+ */
+
 
 // Helper to check if a value is truthy (evet, var, true, vb.)
 function isYes(val: string): boolean {
@@ -17,9 +33,100 @@ function parseScore(val: string): number {
   return isNaN(num) ? 0 : num;
 }
 
+// Koordinat düzeltici: 410.264 gibi hatalı değerleri 41.0264'e çevirir
+function fixCoord(val: string): number | undefined {
+  if (!val) return undefined;
+  const cleaned = String(val).replace(/\s/g, "").split(",")[0]; // virgülden önceyi al
+  const num = parseFloat(cleaned);
+  if (isNaN(num)) return undefined;
+  // Enlem için >90 veya boylam için >180 ise 10'a böl (örn. 410.264 → 41.0264)
+  if (Math.abs(num) > 180) return num / 10;
+  return num;
+}
+
+// MekanTürü değerinden facilityType türet
+function getFacilityType(
+  mekanTuru: string,
+  mekanAdi: string
+): LocationData["facilityType"] {
+  const t = mekanTuru.toLowerCase().trim();
+  const n = mekanAdi.toLowerCase();
+
+  // MekanTürü'ne göre öncelikli eşleme
+  if (t.includes("itfaiye")) return "itfaiye";
+  if (t.includes("hastane")) return "saglik";
+  if (t.includes("akaryakıt") || t.includes("akaryakit") || t.includes("petrol")) return "benzinlik";
+  if (
+    t.includes("emniyet") ||
+    t.includes("polis") ||
+    t.includes("karakol")
+  ) return "polis";
+  if (
+    t.includes("büfe") ||
+    t.includes("bufe") ||
+    t.includes("restaurant") ||
+    t.includes("restoran") ||
+    t.includes("kafe") ||
+    t.includes("cafe") ||
+    t.includes("çorba") ||
+    t.includes("işkembe") ||
+    t.includes("iskembe") ||
+    t.includes("kokoreç") ||
+    t.includes("kokorec") ||
+    t.includes("market")
+  ) return "food";
+
+  // Mekan adına göre fallback
+  if (n.includes("itfaiye")) return "itfaiye";
+  if (
+    n.includes("hastane") ||
+    n.includes("hospital") ||
+    n.includes("sağlık") ||
+    n.includes("saglik") ||
+    n.includes("medikal") ||
+    n.includes("acıbadem") ||
+    n.includes("florence") ||
+    n.includes("medicana") ||
+    n.includes("memorial") ||
+    n.includes("avicenna") ||
+    n.includes("dünyagöz") ||
+    n.includes("medical park")
+  ) return "saglik";
+  if (
+    n.includes("shell") ||
+    n.includes("opet") ||
+    n.includes("total") ||
+    n.includes("petrol") ||
+    n.includes("bp ") ||
+    n.includes("bp/") ||
+    n.includes("aytemiz")
+  ) return "benzinlik";
+  if (
+    n.includes("polis") ||
+    n.includes("emniyet") ||
+    n.includes("karakol") ||
+    n.includes("çevik kuvvet")
+  ) return "polis";
+  if (
+    n.includes("büfe") ||
+    n.includes("bufe") ||
+    n.includes("restoran") ||
+    n.includes("restaurant") ||
+    n.includes("kafe") ||
+    n.includes("cafe") ||
+    n.includes("çorba") ||
+    n.includes("iskembe") ||
+    n.includes("kokoreç") ||
+    n.includes("tantuni") ||
+    n.includes("kebap") ||
+    n.includes("çınaraltı")
+  ) return "food";
+
+  return "standart";
+}
+
 export async function fetchLocations(): Promise<LocationData[]> {
   return new Promise((resolve, reject) => {
-    // Determine random cache buster
     const cacheBuster = Date.now();
     const csvWithCacheBuster = `${CSV_URL}&_t=${cacheBuster}`;
 
@@ -28,150 +135,150 @@ export async function fetchLocations(): Promise<LocationData[]> {
       header: true,
       skipEmptyLines: true,
       complete: (results) => {
-        const parsedData: LocationData[] = results.data.map((row: any, index: number) => {
-          // Attempt to map columns flexibly, as we don't know exact names
-          const name = row["Mekan Adı"] || row["İsim"] || row["Ad"] || `Lokasyon ${index + 1}`;
-          const address = row["Adres"] || row["Konum"] || "";
-          const lightingStatus = row["Aydınlatma Durumu"] || row["Aydınlatma"] || "";
-          const score = row["Güvenlik Puanı"] || row["Puan"] || "";
-          
-          let cameraPresence = row["Kamera Varlığı"] || row["Kamera"] || row["Güvenlik Kamerası"];
-          
-          let comments = row["Kullanıcı Yorumları"] || row["Yorumlar"] || row["Yorum"] || "";
-          
-          const rawCategory = row["Kategori"] || row["Tür"] || row["Mekan Türü"] || "";
-          let categoryName = String(rawCategory).trim();
+        const parsedData: LocationData[] = results.data
+          .map((row: any, index: number) => {
+            // ── Sütun eşlemesi (yeni şema öncelikli, eski şema fallback) ──
+            const name =
+              (row["Mekan Adı"] || row["İsim"] || row["Ad"] || "").trim();
+            if (!name) return null; // Boş satırları atla
 
-          // Exact column checks first to prevent picking up Maps "URL"s by accident
-          let rawImageUrl = row["Gorsel_URL"] || row["Görsel URL"] || row["Görsel"] || row["Fotoğraf"] || row["Resim"] || row["Image"] || "";
-          let imageUrl = String(rawImageUrl).trim();
+            const address = (row["Adres"] || row["Konum"] || "").trim();
+            const district = (row["İlçe Adı"] || row["İlçe"] || row["Ilce"] || "").trim();
 
-          // Robust fallback ONLY if exact columns are empty
-          if (!imageUrl) {
-            for (const key in row) {
-              const lowerKey = key.toLowerCase();
-              // Prevent generic 'url' from matching Maps/Website links by restricting purely to image keywords
-              if (lowerKey.includes("gorsel") || lowerKey.includes("görsel") || lowerKey.includes("foto") || lowerKey.includes("resim") || lowerKey.includes("image")) {
-                const val = String(row[key]).trim();
-                // Ensure it's not a generic map link
-                if (val.startsWith("http") && !val.includes("maps.google.com/maps")) {
-                  imageUrl = val;
-                  break;
-                }
+            // Yeni tabloda bu sütunlar yok → güvenli varsayılanlar
+            const lightingStatus =
+              row["Aydınlatma Durumu"] || row["Aydınlatma"] || "";
+            const score = row["Güvenlik Puanı"] || row["Puan"] || "0";
+            const cameraPresence =
+              row["Kamera Varlığı"] || row["Kamera"] || row["Güvenlik Kamerası"] || "";
+            const comments =
+              row["Kullanıcı Yorumları"] || row["Yorumlar"] || row["Yorum"] || "";
+
+            // Kategori: yeni tabloda "MekanTürü", eski tabloda "Kategori" / "Mekan Türü"
+            const rawCategory =
+              row["MekanTürü"] ||
+              row["Mekan Türü"] ||
+              row["Kategori"] ||
+              row["Tür"] ||
+              "";
+            const categoryName = String(rawCategory).trim();
+
+            // Koordinatlar: yeni tabloda doğrudan Enlem/Boylam sütunları var
+            let lat: number | undefined;
+            let lng: number | undefined;
+            if (row["Enlem"] && row["Boylam"]) {
+              lat = fixCoord(row["Enlem"]);
+              lng = fixCoord(row["Boylam"]);
+            } else if (row["Koordinatlar"]) {
+              const coords = String(row["Koordinatlar"]).split(",");
+              if (coords.length >= 2) {
+                lat = fixCoord(coords[0]);
+                lng = fixCoord(coords[1]);
               }
             }
-          }
 
-          // Hard match requested for Meydan Büfe specifically to force 'Gorsel_URL' override
-          const lowerNameStr = name.toLowerCase();
-          if (lowerNameStr.includes("meydan") || lowerNameStr.includes("meydan büfe")) {
-            const specificUrl = row["Gorsel_URL"] || row["Görsel URL"] || row["Görsel"] || row["Fotoğraf"];
-            if (specificUrl && String(specificUrl).trim().startsWith("http")) {
-              imageUrl = String(specificUrl).trim();
+            // Görsel URL: yeni tabloda "gorsel_url" sütunu
+            let rawImageUrl =
+              row["gorsel_url"] ||
+              row["Gorsel_URL"] ||
+              row["Görsel URL"] ||
+              row["Görsel"] ||
+              row["Fotoğraf"] ||
+              row["Resim"] ||
+              row["Image"] ||
+              "";
+            let imageUrl = String(rawImageUrl).trim();
+
+            // Wikipedia Dosya/File sayfalarını doğrudan görsele (Special:FilePath) yönlendir
+            if (imageUrl.includes("wikipedia.org/wiki/Dosya:")) {
+              imageUrl = imageUrl.replace("/wiki/Dosya:", "/wiki/Special:FilePath/");
+            } else if (imageUrl.includes("wikipedia.org/wiki/File:")) {
+              imageUrl = imageUrl.replace("/wiki/File:", "/wiki/Special:FilePath/");
             }
-          }
 
-          // Process Google Drive View Links into Direct Image Links
-          if (imageUrl.includes("drive.google.com/open?id=")) {
-            const match = imageUrl.match(/id=([a-zA-Z0-9_-]+)/);
-            if (match && match[1]) {
-               imageUrl = `https://drive.google.com/uc?export=view&id=${match[1]}`;
+            // Web sayfası URL'sini tespit et (görsel değil) → boşalt ki fallback ikonu çıksın
+            const isWebPage =
+              imageUrl &&
+              !imageUrl.match(/\.(jpg|jpeg|png|gif|webp|svg|avif)(\?|$)/i) &&
+              !imageUrl.includes("encrypted-tbn0.gstatic.com") &&
+              !imageUrl.includes("lh3.googleusercontent.com") &&
+              !imageUrl.includes("googleusercontent.com") &&
+              !imageUrl.includes("drive.google.com") &&
+              !imageUrl.includes("ibb.gov.tr") &&
+              !imageUrl.includes("wikipedia.org/wiki/Special:FilePath");
+            
+            if (isWebPage) imageUrl = "";
+
+            // Google Drive doğrudan link dönüşümü
+            if (imageUrl.includes("drive.google.com/open?id=")) {
+              const match = imageUrl.match(/id=([a-zA-Z0-9_-]+)/);
+              if (match?.[1]) {
+                imageUrl = `https://drive.google.com/uc?export=view&id=${match[1]}`;
+              }
+            } else if (imageUrl.includes("drive.google.com/file/d/")) {
+              const match = imageUrl.match(/\/d\/([a-zA-Z0-9_-]+)/);
+              if (match?.[1]) {
+                imageUrl = `https://drive.google.com/uc?export=view&id=${match[1]}`;
+              }
             }
-          } else if (imageUrl.includes("drive.google.com/file/d/")) {
-            const match = imageUrl.match(/\/d\/([a-zA-Z0-9_-]+)/);
-            if (match && match[1]) {
-               imageUrl = `https://drive.google.com/uc?export=view&id=${match[1]}`;
+
+            // Cache bypass (Google ve Wiki linklerinde 400 hatası veya CORS problemleri yaşamamak için onlara _cb eklemiyoruz)
+            if (imageUrl && !imageUrl.includes("googleusercontent.com") && !imageUrl.includes("gstatic.com") && !imageUrl.includes("wikipedia.org") && !imageUrl.includes("wikimedia.org")) {
+              imageUrl += imageUrl.includes("?")
+                ? `&_cb=${cacheBuster}`
+                : `?_cb=${cacheBuster}`;
             }
-          }
 
-          // Force image cache bypass (optional but requested)
-          if (imageUrl) {
-            imageUrl += imageUrl.includes("?") ? `&_cb=${cacheBuster}` : `?_cb=${cacheBuster}`;
-          }
-          
-          let facilityType: 'polis' | 'itfaiye' | 'benzinlik' | 'saglik' | 'market' | 'standart' = 'standart';
-          const rowText = (categoryName + " " + JSON.stringify(row)).toLowerCase();
-          
-          if (rowText.includes('polis') || rowText.includes('emniyet')) {
-            facilityType = 'polis';
-            if (!categoryName) categoryName = 'Polis';
-          } else if (rowText.includes('itfaiye')) {
-            facilityType = 'itfaiye';
-            if (!categoryName) categoryName = 'İtfaiye';
-          } else if (rowText.includes('benzinlik') || rowText.includes('petrol') || rowText.includes('shell') || rowText.includes('opet') || rowText.includes('bp ')) {
-            facilityType = 'benzinlik';
-            if (!categoryName) categoryName = 'Benzinlik';
-          } else if (rowText.includes('hastane') || rowText.includes('sağlık') || rowText.includes('saglik') || rowText.includes('hospital')) {
-            facilityType = 'saglik';
-            if (!categoryName) categoryName = 'Hastane / Sağlık';
-          } else if (rowText.includes('market') || rowText.includes('büfe') || rowText.includes('bakkal') || rowText.includes('restoran')) {
-            facilityType = 'market';
-            if (!categoryName) categoryName = 'Büfe / Market';
-          }
+            // facilityType: MekanTürü ve mekan adı üzerinden akıllı türetme
+            const facilityType = getFacilityType(categoryName, name);
+            
+            if (name.includes("Tandoğan") || name.includes("Hastanesi")) {
+              console.log(`[DEBUG] ${name} -> Final Image URL: ${imageUrl}`);
+            }
 
-          // Strict overrides based on specific location names
-          const lowerName = name.toLowerCase();
-          
-          // Helper to inject Uskudar address directly to ensure coordinate match for problematic ones
-          const appendUskudar = () => {
-             if (!address.toLowerCase().includes('üsküdar') && !address.toLowerCase().includes('uskudar')) {
-               address = address ? `${address}, Üsküdar, İstanbul, Türkiye` : `${name}, Üsküdar, İstanbul, Türkiye`;
-             }
-          };
+            return {
+              id: `loc-${index}`,
+              name,
+              address,
+              district,
+              safetyScore: parseScore(score),
+              lightingStatus,
+              hasCamera: isYes(String(cameraPresence)),
+              comments,
+              facilityType,
+              categoryName,
+              imageUrl,
+              lat,
+              lng,
+            } as LocationData;
+          })
+          .filter((loc): loc is LocationData => loc !== null);
 
-          if (
-            lowerName.includes("total") ||
-            lowerName.includes("shell libadiye") ||
-            lowerName.includes("total energies bağlarbaşı") ||
-            lowerName.includes("bp koşuyolu") ||
-            lowerName.includes("shell harem") ||
-            lowerName.includes("opet harem") ||
-            lowerName.includes("gökkuşağı petrol") ||
-            lowerName.includes("total altunizade") ||
-            lowerName.includes("shell üsküdar")
-          ) {
-            facilityType = 'benzinlik';
-            categoryName = categoryName && categoryName !== "" ? categoryName : 'Benzinlik';
-            if (lowerName.includes("total")) appendUskudar(); // requested for Total locations
-          } else if (lowerName.includes("academic hospital")) {
-            facilityType = 'saglik';
-            categoryName = categoryName && categoryName !== "" ? categoryName : 'Hastane';
-          } else if (
-            lowerName.includes("çınaraltı") ||
-            lowerName.includes("cem büfe") ||
-            lowerName.includes("paşa kokoreç") ||
-            lowerName.includes("tandoğan büfe")
-          ) {
-            facilityType = 'food';
-            categoryName = categoryName && categoryName !== "" ? categoryName : 'Büfe / Restoran';
-            appendUskudar(); // explicitly requested to find them
-          }
+        // Geçerli lokasyonlar: adres VEYA koordinat VEYA standart dışı tesis
+        const validLocations = parsedData.filter(
+          (loc) =>
+            loc.address.length > 0 ||
+            (loc.lat !== undefined && loc.lng !== undefined) ||
+            loc.facilityType !== "standart"
+        );
 
-          return {
-            id: `loc-${index}`,
-            name,
-            address,
-            safetyScore: parseScore(score),
-            lightingStatus,
-            hasCamera: isYes(String(cameraPresence)),
-            comments,
-            facilityType,
-            categoryName,
-            imageUrl
-          };
-        });
-        
-        // Include standalone facilities or valid addresses
-        const validLocations = parsedData.filter(loc => loc.address.length > 0 || loc.facilityType !== 'standart');
-        
-        // For special facilities missing an explicit address but having a name, use name as query basis
-        validLocations.forEach(loc => {
+        // Adres yoksa mekan adını fallback adres olarak kullan
+        validLocations.forEach((loc) => {
           if (!loc.address) {
-            loc.address = loc.name; // Fallback to name if address column is empty but it's a known facility
+            loc.address = loc.name;
           }
         });
 
-        resolve(validLocations);
+        // Mükerrer temizleme: aynı (name + address) kombinasyonu birden fazla kez varsa ilkini tut
+        const seen = new Set<string>();
+        const deduped = validLocations.filter((loc) => {
+          const key = `${loc.name.toLowerCase().trim()}||${loc.address.toLowerCase().trim()}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+
+        resolve(deduped);
       },
       error: (error) => {
         console.error("CSV parse error:", error);

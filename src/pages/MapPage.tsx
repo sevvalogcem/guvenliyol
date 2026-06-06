@@ -49,7 +49,7 @@ function SafeImage({ src, alt, className, fallbackIcon: FallbackIcon }: { src?: 
       </div>
     );
   }
-  return <img src={src} alt={alt} className={cn(className, "object-cover")} onError={() => setError(true)} referrerPolicy="no-referrer" />;
+  return <img src={src} alt={alt} className={cn(className, "object-cover")} onError={() => setError(true)} referrerPolicy="no-referrer-when-downgrade" />;
 }
 
 // ── Custom Icons ───────────────────────────────────────────
@@ -244,9 +244,12 @@ export default function MapPage() {
         const data = await fetchLocations();
         setLoading(false);
         setLocations(data);
+        // Yeni tabloda Enlem/Boylam sütunları dolu → sadece koordinatı olmayan satırlar için geocoding yap
         for (let i = 0; i < data.length; i++) {
           if (!active) break;
           const loc = data[i];
+          // Koordinat zaten varsa geocoding'i atla (yeni tablo koordinatları doğrudan içeriyor)
+          if (loc.lat !== undefined && loc.lng !== undefined) continue;
           if (!loc.address) continue;
           const coords = await geocodeAddress(loc.address, loc.facilityType !== 'standart');
           if (coords && active) {
@@ -272,6 +275,20 @@ export default function MapPage() {
   };
 
   const tile = TILE_LAYERS[tileKey];
+
+  // ── Filters State & Logic ──
+  const [selectedDistrict, setSelectedDistrict] = useState<string>("Hepsi");
+  const [selectedCategory, setSelectedCategory] = useState<string>("Hepsi");
+
+  // Extract unique sorted districts and categories
+  const uniqueDistricts = Array.from(new Set(locations.map(l => l.district).filter(Boolean))).sort() as string[];
+  const uniqueCategories = Array.from(new Set(locations.map(l => l.categoryName).filter(Boolean))).sort() as string[];
+
+  const filteredLocations = locations.filter(loc => {
+    const matchDistrict = selectedDistrict === "Hepsi" || loc.district === selectedDistrict;
+    const matchCategory = selectedCategory === "Hepsi" || loc.categoryName === selectedCategory;
+    return matchDistrict && matchCategory;
+  });
 
   return (
     <div className="flex flex-col md:flex-row h-screen w-full overflow-hidden font-sans" style={{ background: "var(--bg-base)", color: "var(--text-primary)" }}>
@@ -302,6 +319,34 @@ export default function MapPage() {
           </div>
         </div>
 
+        {/* ── Filters ── */}
+        <div className="px-4 py-3 border-b flex flex-col gap-2.5 flex-shrink-0" style={{ borderColor: "var(--border-color)", background: "var(--bg-surface)" }}>
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>İlçe</span>
+            <select
+              className="text-xs p-1.5 rounded-md border outline-none cursor-pointer w-40"
+              style={{ background: "var(--bg-base)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}
+              value={selectedDistrict}
+              onChange={(e) => setSelectedDistrict(e.target.value)}
+            >
+              <option value="Hepsi">Hepsi</option>
+              {uniqueDistricts.map(d => <option key={d} value={d}>{d}</option>)}
+            </select>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>Kategori</span>
+            <select
+              className="text-xs p-1.5 rounded-md border outline-none cursor-pointer w-40"
+              style={{ background: "var(--bg-base)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+            >
+              <option value="Hepsi">Hepsi</option>
+              {uniqueCategories.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+        </div>
+
         {/* List */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3" ref={listRef}>
           {loading ? (
@@ -309,10 +354,10 @@ export default function MapPage() {
               <div className="w-8 h-8 border-4 border-t-transparent rounded-full animate-spin" style={{ borderColor: "var(--accent)", borderTopColor: "transparent" }} />
               <p className="text-xs">Veriler yükleniyor...</p>
             </div>
-          ) : locations.length === 0 ? (
+          ) : filteredLocations.length === 0 ? (
             <div className="text-center p-4 text-xs" style={{ color: "var(--text-muted)" }}>Konum bulunamadı.</div>
           ) : (
-            locations.map((loc) => {
+            filteredLocations.map((loc) => {
               const status = determineStatus(loc);
               const isSelected = selectedLocId === loc.id;
               return (
@@ -378,7 +423,7 @@ export default function MapPage() {
       <div className="flex-1 relative h-1/2 md:h-full z-0">
         <MapContainer center={defaultCenter} zoom={13} className="w-full h-full" zoomControl={true}>
           <TileLayer attribution={tile.attribution} url={tile.url} />
-          {locations.map(loc => (
+          {filteredLocations.map(loc => (
             <LocationMarker
               key={loc.id}
               loc={loc}

@@ -9,6 +9,7 @@ export interface LocationData {
   lat?: number;
   lng?: number;
   categoryName?: string; // Sütunlardan okunan orijinal kategori ismi
+  district?: string; // İlçe
   facilityType?: 'polis' | 'itfaiye' | 'benzinlik' | 'saglik' | 'market' | 'food' | 'standart';
   imageUrl?: string; // Mekan Görseli
 }
